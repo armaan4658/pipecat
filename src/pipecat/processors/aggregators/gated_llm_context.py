@@ -78,5 +78,8 @@ class GatedLLMContextAggregator(FrameProcessor):
         while True:
             await self._notifier.wait()
             if self._last_context_frame:
-                await self.push_frame(self._last_context_frame)
+                # Clear before pushing: a new context can arrive while the push
+                # is awaited.
+                frame = self._last_context_frame
                 self._last_context_frame = None
+                await self.push_frame(frame)
