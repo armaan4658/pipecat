@@ -271,9 +271,20 @@ class ResembleAITTSService(WebsocketTTSService):
         raise Exception("Websocket not connected")
 
     async def on_audio_context_interrupted(self, context_id: str):
-        """Stop metrics when the bot is interrupted."""
+        """Stop metrics and drop the context's buffered audio."""
         await self.stop_all_metrics()
+        self._drop_request_state(context_id)
         await super().on_audio_context_interrupted(context_id)
+
+    def _drop_request_state(self, context_id: str):
+        """Forget the audio buffer, playback flag and request ids of a context."""
+        self._audio_buffers.pop(context_id, None)
+        self._playback_started.pop(context_id, None)
+        self._request_id_to_context = {
+            request_id: context
+            for request_id, context in self._request_id_to_context.items()
+            if context != context_id
+        }
 
     async def on_audio_context_completed(self, context_id: str):
         """Stop metrics after the Resemble AI context finishes playing.
@@ -394,15 +405,7 @@ class ResembleAITTSService(WebsocketTTSService):
                         )
                         await self.append_to_audio_context(context_id, frame)
 
-                # Clean up buffer and playback tracking for this request
-                if context_id in self._audio_buffers:
-                    del self._audio_buffers[context_id]
-                if context_id in self._playback_started:
-                    del self._playback_started[context_id]
-                    # Clean up request_id mapping
-                    if request_id in self._request_id_to_context:
-                        del self._request_id_to_context[request_id]
-
+                self._drop_request_state(context_id)
                 await self.append_to_audio_context(
                     context_id, TTSStoppedFrame(context_id=context_id)
                 )
@@ -416,17 +419,12 @@ class ResembleAITTSService(WebsocketTTSService):
                     error_msg=f"Error: {error_name} (status {status_code}): {error_msg}"
                 )
 
-                # Clean up buffer and playback tracking for this request
-                if context_id in self._audio_buffers:
-                    del self._audio_buffers[context_id]
-                if context_id in self._playback_started:
-                    del self._playback_started[context_id]
-
-                await self.push_frame(TTSStoppedFrame(context_id=context_id))
-                await self.stop_all_metrics()
-                await self.push_error_frame(
-                    ErrorFrame(error=f"{self} error: {error_name} - {error_msg}")
+                self._drop_request_state(context_id)
+                await self.append_to_audio_context(
+                    context_id, TTSStoppedFrame(context_id=context_id)
                 )
+                await self.remove_audio_context(context_id)
+                await self.stop_all_metrics()
 
                 # Check if this is an unrecoverable error (connection-level failure)
                 if status_code in [401, 403]:
